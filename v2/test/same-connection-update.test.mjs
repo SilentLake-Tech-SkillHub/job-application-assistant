@@ -1,17 +1,21 @@
+import {CoreClient} from '../shared/core-client.mjs';
+import {cleanupCore,assertStopped} from './fixtures/core-cleanup.mjs';
+import {PROCESS_TEST_TIMEOUT} from './fixtures/process-budget.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,copyFile,symlink,rm,appendFile} from 'node:fs/promises';
 import path from 'node:path';import {fileURLToPath} from 'node:url';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 const source=fileURLToPath(new URL('..',import.meta.url));
-test('same MCP conversation updates dispatcher, core and manager, verifies CLI parity and resumes durable task',{timeout:30000},async()=>{
+test('same MCP conversation updates dispatcher, core and manager, verifies CLI parity and resumes durable task',{timeout:PROCESS_TEST_TIMEOUT},async t=>{
  const d=await mkdtemp('/tmp/same-connection-'),pkg=path.join(d,'component'),workspace=path.join(d,'workspace');
  const c=new Client({name:'same-conversation-regression',version:'1'});
- const env={PATH:process.env.PATH,RECRUITING_WORKSPACE_ROOT:workspace,RECRUITING_HOST_ROLE:'executor',RECRUITING_HOST_ID:'codex',RECRUITING_AGENT_ID:'A0001',CODEX_THREAD_ID:'original'};
+ const env={PATH:process.env.PATH,RECRUITING_CORE_IDLE_MS:'30000',RECRUITING_WORKSPACE_ROOT:workspace,RECRUITING_HOST_ROLE:'executor',RECRUITING_HOST_ID:'codex',RECRUITING_AGENT_ID:'A0001',CODEX_THREAD_ID:'original'};
  const call=async(name,args={})=>{const r=await c.callTool({name,arguments:args});return {...JSON.parse(r.content[0].text),isError:!!r.isError};};
  const release=async revision=>{await writeFile(path.join(pkg,'package.json'),JSON.stringify({type:'module',version:'fixture.'+revision}));await writeFile(path.join(pkg,'shared/fixture-business.mjs'),'export const revision='+revision+';');};
- try{
+ const core=new CoreClient('application',{env:{...env}});
+ cleanupCore(t,core,c,d);
   for(const dir of ['shared','login','application','catalog','host','scripts'])await mkdir(path.join(pkg,dir),{recursive:true});await mkdir(workspace);
-  const files=['core-client','core-host','runtime-release','runtime-identity','agent-registry','runtime-paths','leases','host-role','mcp-proxy','interface-call','interface-worker','sampling-bridge','attachment-visual-review','attachment-source-renderer'];
+  const files=['core-client','core-host','host-lifecycle','runtime-release','runtime-identity','agent-registry','runtime-paths','leases','host-role','mcp-proxy','interface-call','interface-worker','sampling-bridge','attachment-visual-review','attachment-source-renderer'];
   for(const name of files)await copyFile(path.join(source,'shared',name+'.mjs'),path.join(pkg,'shared',name+'.mjs'));
   for(const name of ['start','cli'])await copyFile(path.join(source,'scripts',name+'.mjs'),path.join(pkg,'scripts',name+'.mjs'));
   await symlink(path.join(source,'node_modules'),path.join(pkg,'node_modules'));await writeFile(path.join(pkg,'package-lock.json'),'{}');await release(1);
@@ -41,5 +45,10 @@ test('same MCP conversation updates dispatcher, core and manager, verifies CLI p
    assert.equal(resumed.pid,(await call('component_runtime',{action:'status'})).workerPid);
   }finally{await fork.close();}
 
- }finally{await c.callTool({name:'component_runtime',arguments:{action:'stop'}}).catch(()=>{});await c.close();await rm(d,{recursive:true,force:true});}
+  const stopped=await call('component_runtime',{action:'stop'});
+  assert.equal(stopped.stopping,true);
+  await assertStopped(core,stopped);
+  assert.equal((await call('component_runtime',{action:'invalid'})).isError,true);
+  assert.equal((await call('component_runtime',{action:'stop'})).alreadyStopped,true);
+  await assertStopped(core,stopped);
 });

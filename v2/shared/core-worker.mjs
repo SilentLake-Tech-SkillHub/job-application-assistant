@@ -1,6 +1,8 @@
 import {installedRelease,requireSameRelease} from './runtime-release.mjs';
 import {withHostCapabilities,delegatedVisionReviewer} from './sampling-bridge.mjs';
 import {bootstrapRuntime} from './bootstrap.mjs';
+process.on('disconnect',()=>process.exit(0));
+if(!process.connected)process.exit(0);
 await bootstrapRuntime();
 const mode=process.argv[2];if(!['login','application'].includes(mode))throw Error('INVALID_CORE_MODE');
 const module=await import(mode==='login'?'../login/service.mjs':'./application-service.mjs');
@@ -11,5 +13,4 @@ process.on('message',async message=>{
  try{requireSameRelease(loaded,message.expected);requireSameRelease(loaded,await installedRelease());process.send?.({id:message.id,result:await withHostCapabilities(message.capabilities,()=>service.execute(message.operation,message.args||{}))});}
  catch(error){process.send?.({id:message.id,result:{isError:true,error:error.message}});}
 });
-process.on('disconnect',()=>process.exit(0));
 process.send?.({ready:true,info:{...service.info,...loaded},operations:service.listOperations()});

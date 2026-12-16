@@ -1,3 +1,4 @@
+import {manageHost} from './host-lifecycle.mjs';
 import {genericSourceManifest} from './runtime-identity.mjs';
 import {installBrokerDiagnostics} from './broker-diagnostics.mjs';
 import {browserErrorCode,browserErrorDetails,retryBrowserOperation} from './browser-errors.mjs';
@@ -46,7 +47,7 @@ const server=http.createServer(async(req,res)=>{
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>8*1024*1024)throw Error('REQUEST_TOO_LARGE');chunks.push(chunk);}
     ({method,args={}}=JSON.parse(Buffer.concat(chunks)));let data;
     // 代码更新后由业务核心 reload 让旧主控退出（C43）：只在没有其他请求时退出，只关本进程，不关 Chrome 分身和标签。
-    if(method==='shutdown'){if(activeOperations>1)throw Error('BROWSER_HOST_BUSY');res.end(JSON.stringify({data:{stopping:true,pid:process.pid,sourceFingerprint:residentSource.sourceFingerprint}}));setImmediate(()=>server.close(()=>process.exit(0)));return;}
+    if(method==='shutdown'){if(activeOperations>1)throw Error('BROWSER_HOST_BUSY');shutdown(res,{data:{stopping:true,pid:process.pid,sourceFingerprint:residentSource.sourceFingerprint}});return;}
     if(diagnostics.isDegraded()&&!['status','tabs','pageIdentity','roleSnapshot','entryInspection','roleEntryInventory','roleEntryLanding','failureSnapshot','existingPage','inventory','observe','screenshot','assertLocation'].includes(method))throw Error('BROKER_DEGRADED_WRITES_BLOCKED');
     const retrySafe=['tabs','pageIdentity','failureSnapshot','roleSnapshot','roleEntryInventory','roleEntryLanding','existingPage','inventory','observe','assertLocation','reaInspect','openPage','roleEnterApplication'].includes(method);
     data=await retryBrowserOperation(async()=>{let data;
@@ -87,6 +88,7 @@ const server=http.createServer(async(req,res)=>{
   }catch(error){diagnostics.record('operation_error',error,method);const details=safeControlErrorDetails(error.details)||(error.details?null:browserErrorDetails(error,{method,locator:args?.selector||args?.action?.selector||args?.entry?.entryLocator?.selector||args?.entry?.entryLocator?.text}));res.end(JSON.stringify({error:code(error),...(details?{details}:{})}));}
   finally{activeOperations--;}
 });
-await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socketPath,resolve);});await chmod(socketPath,0o600);
+await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socketPath,resolve);});
+const shutdown=manageHost({server,socket:socketPath,busy:()=>activeOperations>0});
+await chmod(socketPath,0o600);
 console.log(JSON.stringify({status:'browser_host_ready',pid:process.pid,connectionAttempts:0,automaticRetries:0}));
-process.once('SIGTERM',()=>{server.close();process.exit(0);});

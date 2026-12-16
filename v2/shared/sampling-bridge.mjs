@@ -1,6 +1,6 @@
 // Per-call host capability. It is never persisted in company or task data.
 import {AsyncLocalStorage} from 'node:async_hooks';
-import http from 'node:http';import {mkdtemp,chmod,rm} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
+import http from 'node:http';import {mkdtemp,chmod,rm} from 'node:fs/promises';import {rmSync} from 'node:fs';import path from 'node:path';
 import {createSocketVisionReviewer} from './attachment-visual-review.mjs';
 const current=new AsyncLocalStorage();
 export const withHostCapabilities=(capabilities,fn)=>current.run(capabilities||{},fn);
@@ -21,6 +21,22 @@ export async function openSamplingBridge(server){
    const result=await server.createMessage(JSON.parse(Buffer.concat(chunks)),{timeout:90000});res.end(JSON.stringify(result));
   }catch(e){res.statusCode=400;res.end(JSON.stringify({error:e.message}));}
  });
- await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(socket,resolve);});await chmod(socket,0o600);
- return {socket,close:async()=>{await new Promise(resolve=>listener.close(resolve));await rm(dir,{recursive:true,force:true});}};
+ const cleanup=()=>rmSync(dir,{recursive:true,force:true});
+ process.once('exit',cleanup);
+ let closing;
+ function close(){
+  return closing??=(async()=>{
+   const closed=new Promise(resolve=>listener.close(resolve));
+   listener.closeIdleConnections?.();
+   listener.closeAllConnections?.();
+   await closed;
+   await rm(dir,{recursive:true,force:true});
+   process.off('exit',cleanup);
+  })();
+ }
+ try{
+  await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(socket,resolve);});
+  await chmod(socket,0o600);
+  return {socket,close};
+ }catch(error){await close();throw error;}
 }

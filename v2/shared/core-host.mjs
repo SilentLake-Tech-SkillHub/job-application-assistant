@@ -1,20 +1,23 @@
+import {manageHost} from './host-lifecycle.mjs';
 import {createHash} from 'node:crypto';
 import http from 'node:http';import {fork} from 'node:child_process';
-import {mkdir,chmod,unlink,readFile} from 'node:fs/promises';import path from 'node:path';import {fileURLToPath} from 'node:url';
+import {mkdir,chmod,readFile} from 'node:fs/promises';import path from 'node:path';import {fileURLToPath} from 'node:url';
 const [socket,mode]=process.argv.slice(2);if(!socket||!path.isAbsolute(socket)||!['login','application'].includes(mode))throw Error('CORE_HOST_ARGUMENTS_REQUIRED');
 await mkdir(path.dirname(socket),{recursive:true,mode:0o700});
 const managerFingerprint=createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex');
 let worker,metadata,active=0,paused=false,reloading=false,reloadRequested=false,lastError=null,sequence=0;const pending=new Map();
+const workers=new Set();let stopping=false;
 async function startWorker(){
  const child=fork(fileURLToPath(new URL('./core-worker.mjs',import.meta.url)),[mode],{env:process.env,stdio:['ignore','ignore',process.stderr,'ipc']});
+ workers.add(child);child.once('exit',()=>workers.delete(child));
  const ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{child.kill();reject(Error('CORE_START_TIMEOUT'));},30000);child.once('error',reject);child.once('exit',()=>{clearTimeout(timer);reject(Error('CORE_START_FAILED'));});child.on('message',m=>{if(m.ready){clearTimeout(timer);resolve(m);}});});
  child.on('message',m=>{if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);p.resolve(m.result);}}});
  child.on('exit',()=>{for(const[id,p]of pending)if(p.child===child){pending.delete(id);p.reject(Error('CORE_WORKER_EXITED'));}});
  return {child,ready};
 }
 async function replaceWorker(){
- if(reloading)return;reloading=true;
- try{const next=await startWorker(),previous=worker;worker=next.child;metadata=next.ready;lastError=null;if(previous?.connected)previous.disconnect();reloadRequested=false;paused=false;}
+ if(stopping||reloading)return;reloading=true;
+ try{const next=await startWorker(),previous=worker;if(stopping)return;worker=next.child;metadata=next.ready;lastError=null;if(previous?.connected)previous.disconnect();reloadRequested=false;paused=false;}
  catch(e){lastError=e.message;reloadRequested=false;paused=true;}
  finally{reloading=false;}
 }
@@ -29,8 +32,7 @@ const server=http.createServer(async(req,res)=>{
   if(req.url==='/control'){
    if(body.action==='stop'){
     if(active||reloading)throw Error('CORE_BUSY');paused=true;
-    res.end(JSON.stringify({...status(),stopping:true}));
-    server.close(()=>{if(worker.connected)worker.disconnect();void unlink(socket).finally(()=>process.exit(0));});return;
+    shutdown(res,{...status(),stopping:true});return;
    }
    if(body.action==='pause')paused=true;
    else if(body.action==='resume'){if(reloading||reloadRequested)throw Error('CORE_UPDATE_PENDING');paused=false;}
@@ -50,5 +52,6 @@ const server=http.createServer(async(req,res)=>{
   res.end(JSON.stringify(result));
  }catch(error){res.statusCode=400;res.end(JSON.stringify({isError:true,error:error.message}));}
 });
-await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socket,resolve);});await chmod(socket,0o600);
-process.on('SIGTERM',()=>{paused=true;server.close(()=>{worker?.disconnect();void unlink(socket).finally(()=>process.exit(0));});});
+await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socket,resolve);});
+const shutdown=manageHost({server,socket,workers,busy:()=>active>0||reloading,onStop:()=>{paused=true;stopping=true;}});
+await chmod(socket,0o600);

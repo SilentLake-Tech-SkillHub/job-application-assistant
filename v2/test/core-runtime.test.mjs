@@ -1,3 +1,5 @@
+import {cleanupCore,assertStopped} from './fixtures/core-cleanup.mjs';
+import {PROCESS_TEST_TIMEOUT,waitUntil} from './fixtures/process-budget.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
@@ -7,13 +9,13 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {CoreClient} from '../shared/core-client.mjs';
 import {resolveRuntimePaths} from '../shared/runtime-paths.mjs';
 const root=fileURLToPath(new URL('..',import.meta.url));
-test('same MCP connection survives core pause, reload and independent CLI access',{timeout:30000},async()=>{
+test('same MCP connection survives core pause, reload and independent CLI access',{timeout:PROCESS_TEST_TIMEOUT},async t=>{
  const d=await mkdtemp(path.join(os.tmpdir(),'core-lifecycle-'));
  await mkdir(path.join(d,'产品管理'));await writeFile(path.join(d,'产品管理/网申个人信息主档.json'),JSON.stringify({schemaVersion:1,facts:{},sources:{},entities:{}}));
- const env={PATH:process.env.PATH,RECRUITING_WORKSPACE_ROOT:d,RECRUITING_HOST_ROLE:'maintainer'};
+ const env={PATH:process.env.PATH,RECRUITING_CORE_IDLE_MS:'30000',RECRUITING_WORKSPACE_ROOT:d,RECRUITING_HOST_ROLE:'maintainer'};
  const c=new Client({name:'lifecycle-test',version:'1'}),core=new CoreClient('application',{env});
  const call=async(name,args={})=>{const r=await c.callTool({name,arguments:args});return {...JSON.parse(r.content[0].text),isError:r.isError};};
- try{
+ cleanupCore(t,core,c,d);
   await c.connect(new StdioClientTransport({command:process.execPath,args:[path.join(root,'scripts/start.mjs'),'application'],env,stderr:'pipe'}));
   const before=await call('component_runtime',{action:'status'});
   assert.equal((await core.execute('runtime_info')).runtime.processId,before.workerPid);
@@ -28,7 +30,7 @@ test('same MCP connection survives core pause, reload and independent CLI access
   assert.equal(refused.error,'HOST_ROLE_MAINTAINER_READ_ONLY');
   await c.close();
   assert.equal((await core.execute('runtime_info')).runtime.processId,after.workerPid);
- }finally{await core.control('stop').catch(()=>{});await c.close();await rm(d,{recursive:true,force:true});}
+  await assertStopped(core,await core.control('stop'));
 });
 test('runtime paths resolve per workspace and reject component data roots',()=>{
  const a=resolveRuntimePaths({workspace:'/tmp/a',env:{}}),b=resolveRuntimePaths({workspace:'/tmp/b',env:{}});
@@ -46,21 +48,28 @@ test('twenty repeated company observations overwrite one record without mixing r
  assert.equal((await store.get('runs',latest)).value,19);assert.equal((await store.get('runs',other)).value,3);
  }finally{await rm(d,{recursive:true,force:true});}
 });
-test('failed core update preserves prior worker and resumes without replaying requests',{timeout:15000},async()=>{
+test('failed core update preserves prior worker and resumes without replaying requests',{timeout:PROCESS_TEST_TIMEOUT},async t=>{
  const {spawn}=await import('node:child_process'),http=await import('node:http');
  const d=await mkdtemp('/tmp/core-update-'),socket=path.join(d,'core.sock');let host;
  const request=(route,body)=>new Promise((resolve,reject)=>{const q=http.request({socketPath:socket,path:route,method:'POST'},r=>{let text='';r.on('data',x=>text+=x);r.on('end',()=>resolve(JSON.parse(text)));});q.on('error',reject);q.end(JSON.stringify(body));});
  const worker=version=>`process.on('disconnect',()=>process.exit(0));process.on('message',m=>process.send({id:m.id,result:{version:${version}}}));process.send({ready:true,info:{version:String(${version}),sourceFingerprint:'synthetic-'+${version}},operations:[]});`;
- try{
+ t.after(async()=>{
+  if(host&&host.exitCode===null&&!host.signalCode){
+   host.kill('SIGTERM');
+   if(!await waitUntil(()=>host.exitCode!==null||host.signalCode,{timeoutMs:3000}))host.kill('SIGKILL');
+  }
+  await rm(d,{recursive:true,force:true});
+ });
+  await writeFile(path.join(d,'host-lifecycle.mjs'),await readFile(path.join(root,'shared/host-lifecycle.mjs')));
   await writeFile(path.join(d,'core-host.mjs'),await readFile(path.join(root,'shared/core-host.mjs')));await writeFile(path.join(d,'core-worker.mjs'),worker(1));
-  host=spawn(process.execPath,[path.join(d,'core-host.mjs'),socket,'application'],{stdio:'ignore'});
-  let before;for(let i=0;i<100&&!before;i++){before=await request('/control',{action:'status'}).catch(()=>null);if(!before)await new Promise(r=>setTimeout(r,20));}assert.ok(before);
+  host=spawn(process.execPath,[path.join(d,'core-host.mjs'),socket,'application'],{stdio:'ignore',env:{PATH:process.env.PATH,RECRUITING_CORE_IDLE_MS:'30000',RECRUITING_WORKSPACE_ROOT:d}});
+  const before=await waitUntil(()=>request('/control',{action:'status'}).catch(()=>null));assert.ok(before);
   await writeFile(path.join(d,'core-worker.mjs'),'throw Error("synthetic startup failure");');
   const failed=await request('/control',{action:'reload'});assert.equal(failed.workerPid,before.workerPid);assert.equal(failed.paused,true);assert.equal(failed.lastError,'CORE_START_FAILED');
   await request('/control',{action:'resume'});assert.deepEqual(await request('/execute',{operation:'read',expected:{version:'1',sourceFingerprint:'synthetic-1'}}),{version:1});
   await writeFile(path.join(d,'core-worker.mjs'),worker(2));const after=await request('/control',{action:'reload'});assert.notEqual(after.workerPid,before.workerPid);assert.equal(after.version,'2');
   assert.deepEqual(await request('/execute',{operation:'read',expected:{version:'2',sourceFingerprint:'synthetic-2'}}),{version:2});
- }finally{await request('/control',{action:'stop'}).catch(()=>{});host?.kill();await rm(d,{recursive:true,force:true});}
+  assert.equal((await request('/control',{action:'stop'})).stopping,true);
 });
 
 test('core selection isolates configured Agents on the same host and ignores conversation IDs',async()=>{

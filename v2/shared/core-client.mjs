@@ -45,6 +45,11 @@ export class CoreClient{
  async execute(operation,args={},capabilities={}){const expected=await this.freshRelease();return this.request('/execute',{operation,args,capabilities,expected});}
  async listOperations(){const expected=await this.freshRelease();return this.request('/operations',{expected});}
  async control(action){
+  // Stopping an absent or older host must never start a new one.
+  if(action==='stop'){
+   try{return await this.request('/control',{action});}
+   catch(error){if(['ENOENT','ECONNREFUSED'].includes(error.code))return {stopping:true,alreadyStopped:true};throw error;}
+  }
   await this.connect();if(action!=='update')return this.request('/control',{action});
   const expected=await installedRelease();let actual=await this.request('/control',{action:'reload'});const deadline=Date.now()+35000;
   while(actual.reloading||actual.reloadRequested||actual.active){if(Date.now()>deadline)throw Error('CORE_UPDATE_PENDING');await new Promise(r=>setTimeout(r,50));actual=await this.request('/control',{action:'status'});}
