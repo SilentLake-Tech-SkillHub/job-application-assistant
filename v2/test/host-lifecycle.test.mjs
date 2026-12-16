@@ -53,6 +53,8 @@ for(const kind of ['core','browser']){
    }else if(trigger==='stop'||trigger.startsWith('SIG')){
     // A second connection with incomplete headers can keep server.close pending.
     incomplete=connect(socket);await once(incomplete,'connect');
+    // Linux can reset a connection whose request headers never completed.
+    incomplete.once('error',error=>assert.equal(error.code,'ECONNRESET'));
     incomplete.write('GET / HTTP/1.1\r\nHost: localhost\r\n');
     if(trigger==='stop'){
      const reply=core?await request('/control',{action:'stop'}):await request('/rpc',{method:'shutdown'});
@@ -72,6 +74,7 @@ for(const kind of ['core','browser']){
    }
    assert.ok(await waitUntil(()=>child.exitCode!==null||child.signalCode,{timeoutMs:3500}));
    assert.equal(child.exitCode,0);
+   if(incomplete)assert.ok(await waitUntil(()=>incomplete.destroyed,{timeoutMs:1000}));
    assert.equal(existsSync(socket),false);
    if(core)assert.ok(await waitUntil(()=>gone(ready.body.workerPid),{timeoutMs:1500}));
   });

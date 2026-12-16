@@ -16,10 +16,12 @@ test('sampling bridge closes unfinished connections and removes its directory',a
  const socket=connect(bridge.socket);
  t.after(async()=>{socket.destroy();await bridge.close();});
  await once(socket,'connect');
+ socket.once('error',error=>assert.equal(error.code,'ECONNRESET'));
  socket.write('GET /status HTTP/1.1\r\n');
  const closing=Promise.all([bridge.close(),bridge.close()]);
  assert.ok(await waitUntil(()=>!existsSync(dirname(bridge.socket)),{timeoutMs:2500}));
  await closing;
+ assert.ok(await waitUntil(()=>socket.destroyed,{timeoutMs:1000}));
 });
 test('sampling bridge cleans its socket on unexpected process exit',async()=>{
  const child=spawn(process.execPath,['--input-type=module','-e',`
