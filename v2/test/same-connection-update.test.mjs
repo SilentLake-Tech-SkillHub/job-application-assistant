@@ -15,6 +15,7 @@ test('same MCP conversation updates dispatcher, core and manager, verifies CLI p
  const core=new CoreClient('application',{env:{...env}});
  cleanupCore(t,core,c,d);
   for(const dir of ['shared','login','application','catalog','host','scripts'])await mkdir(path.join(pkg,dir),{recursive:true});await mkdir(workspace);
+  await copyFile(path.join(source,'shared/idle-guard.py'),path.join(pkg,'shared/idle-guard.py'));
   const files=['core-client','core-host','host-lifecycle','runtime-release','runtime-identity','agent-registry','runtime-paths','leases','host-role','mcp-proxy','interface-call','interface-worker','sampling-bridge','attachment-visual-review','attachment-source-renderer'];
   for(const name of files)await copyFile(path.join(source,'shared',name+'.mjs'),path.join(pkg,'shared',name+'.mjs'));
   for(const name of ['start','cli'])await copyFile(path.join(source,'scripts',name+'.mjs'),path.join(pkg,'scripts',name+'.mjs'));

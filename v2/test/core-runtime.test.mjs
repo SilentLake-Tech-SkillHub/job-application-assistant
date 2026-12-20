@@ -60,6 +60,7 @@ test('failed core update preserves prior worker and resumes without replaying re
   }
   await rm(d,{recursive:true,force:true});
  });
+  await writeFile(path.join(d,'idle-guard.py'),await readFile(path.join(root,'shared/idle-guard.py')));
   await writeFile(path.join(d,'host-lifecycle.mjs'),await readFile(path.join(root,'shared/host-lifecycle.mjs')));
   await writeFile(path.join(d,'core-host.mjs'),await readFile(path.join(root,'shared/core-host.mjs')));await writeFile(path.join(d,'core-worker.mjs'),worker(1));
   host=spawn(process.execPath,[path.join(d,'core-host.mjs'),socket,'application'],{stdio:'ignore',env:{PATH:process.env.PATH,RECRUITING_CORE_IDLE_MS:'30000',RECRUITING_WORKSPACE_ROOT:d}});

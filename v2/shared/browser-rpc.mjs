@@ -3,12 +3,21 @@ import {normalizePhoenixReference} from './control-dom.mjs';
 import {safeControlErrorDetails} from './control-error-details.mjs';
 import {sharedRecordKey} from './shared-record.mjs';
 import http from 'node:http';
+import {existsSync} from 'node:fs';
 import {canonicalizeInventory,remapSpec} from './feishu-selectors.mjs';
 export class BrokerBrowserAdapter {
   constructor(socketPath,{requestTimeoutMs=110000}={}){this.socketPath=socketPath;this.requestTimeoutMs=requestTimeoutMs;}
   async request(method,args={}){
     const normalize=v=>typeof v==='string'&&v.startsWith('phoenixq:')?normalizePhoenixReference(v):Array.isArray(v)?v.map(normalize):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,normalize(x)])):v;
     args=normalize(args);
+    // A core that was busy with offline work can outlive its browser broker.
+    // Use the normal startup lease before dispatch, never replay a sent action.
+    if(process.env.RECRUITING_WORKER_SOURCE_SHA256&&this.socketPath===process.env.RECRUITING_BROWSER_SOCKET&&
+       !existsSync(this.socketPath)&&process.env.RECRUITING_BROWSER_MODE!=='host'){
+      const {bootstrapRuntime}=await import('./bootstrap.mjs');
+      await bootstrapRuntime();
+      this.hostCheckedAt=null;
+    }
     await this.assertCurrentHost(method);
     const data=JSON.stringify({method,args});
     const result=await retryBrowserOperation(()=>new Promise((resolve,reject)=>{

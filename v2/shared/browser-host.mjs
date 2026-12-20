@@ -17,9 +17,20 @@ if(!socketPath||!path.isAbsolute(socketPath)||Buffer.byteLength(socketPath)>100)
 await mkdir(path.dirname(socketPath),{recursive:true,mode:0o700});
 // Never replace a socket that has a live owner.
 try{
-  await lstat(socketPath);
-  const alive=await new Promise(resolve=>{const req=http.get({socketPath,path:'/health'},res=>{res.resume();resolve(true);});req.on('error',()=>resolve(false));});
+  const previous=await lstat(socketPath);
+  if(!previous.isSocket())throw Error('BROWSER_SOCKET_PATH_OCCUPIED');
+  const alive=await new Promise((resolve,reject)=>{
+    const req=http.get({socketPath,path:'/health'},res=>{res.resume();resolve(true);});
+    req.on('error',error=>{
+      if(['ENOENT','ECONNREFUSED'].includes(error.code))resolve(false);
+      else reject(error);
+    });
+    // Never take over a live socket merely because its owner stopped responding.
+    req.setTimeout(2500,()=>req.destroy(Error('BROWSER_HOST_UNRESPONSIVE')));
+  });
   if(alive){console.log(JSON.stringify({status:'existing_host_reused'}));process.exit(0);}
+  const current=await lstat(socketPath);
+  if(previous.dev!==current.dev||previous.ino!==current.ino)throw Error('BROWSER_SOCKET_OWNER_CHANGED');
   await unlink(socketPath);
 }catch(error){if(error.code!=='ENOENT')throw error;}
 const diagnostics=installBrokerDiagnostics(path.join(path.dirname(socketPath),'broker-events.jsonl'));
@@ -35,7 +46,7 @@ const browser=new BrowserAdapter(hostMode==='cdp'?(process.env.RECRUITING_CDP_UR
 const residentSource=await genericSourceManifest();
 // activeOperations：正在处理的请求数。业务核心 reload 时据此判断主控是否空闲，空闲才换新主控（C43）。
 let activeOperations=0;
-const status=()=>({sourceFingerprint:residentSource.sourceFingerprint,pid:process.pid,brokerPid:process.pid,protocolVersion:4,activeOperations,pageTools:['newPage','reload','closePage','firstEntry','entryFallback','componentClick'],...browser.status(),runtimeHealth:diagnostics.isDegraded()?'degraded_read_only':'healthy'});
+const status=()=>({...idleInfo(),sourceFingerprint:residentSource.sourceFingerprint,pid:process.pid,brokerPid:process.pid,protocolVersion:4,activeOperations,pageTools:['newPage','reload','closePage','firstEntry','entryFallback','componentClick'],...browser.status(),runtimeHealth:diagnostics.isDegraded()?'degraded_read_only':'healthy'});
 const methods=new Set(['assertLocation','wait','inventory','observe','act','ensureGroups','repeatDiscovery','verificationInspect']);
 const code=browserErrorCode;
 const server=http.createServer(async(req,res)=>{
@@ -46,6 +57,7 @@ const server=http.createServer(async(req,res)=>{
   try{
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>8*1024*1024)throw Error('REQUEST_TOO_LARGE');chunks.push(chunk);}
     ({method,args={}}=JSON.parse(Buffer.concat(chunks)));let data;
+    if(!['status','shutdown'].includes(method))used(res);
     // 代码更新后由业务核心 reload 让旧主控退出（C43）：只在没有其他请求时退出，只关本进程，不关 Chrome 分身和标签。
     if(method==='shutdown'){if(activeOperations>1)throw Error('BROWSER_HOST_BUSY');shutdown(res,{data:{stopping:true,pid:process.pid,sourceFingerprint:residentSource.sourceFingerprint}});return;}
     if(diagnostics.isDegraded()&&!['status','tabs','pageIdentity','roleSnapshot','entryInspection','roleEntryInventory','roleEntryLanding','failureSnapshot','existingPage','inventory','observe','screenshot','assertLocation'].includes(method))throw Error('BROKER_DEGRADED_WRITES_BLOCKED');
@@ -89,6 +101,6 @@ const server=http.createServer(async(req,res)=>{
   finally{activeOperations--;}
 });
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socketPath,resolve);});
-const shutdown=manageHost({server,socket:socketPath,busy:()=>activeOperations>0});
+const {shutdown,used,info:idleInfo}=manageHost({server,socket:socketPath,busy:()=>activeOperations>0});
 await chmod(socketPath,0o600);
 console.log(JSON.stringify({status:'browser_host_ready',pid:process.pid,connectionAttempts:0,automaticRetries:0}));

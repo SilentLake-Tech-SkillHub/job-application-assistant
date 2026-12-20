@@ -1,3 +1,5 @@
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {fstatSync,lstatSync,rmdirSync,unlinkSync} from 'node:fs';
 import {stat} from 'node:fs/promises';
 import path from 'node:path';
@@ -5,6 +7,29 @@ import path from 'node:path';
 function sameFile(file,owner){
  const current=lstatSync(file,{throwIfNoEntry:false});
  return current?.dev===owner.dev&&current.ino===owner.ino;
+}
+
+// A private child of this host can enforce the same deadline even when the
+// Node event loop (including its SIGTERM handler) cannot run. Use the system
+// interpreter and an internal cwd so the guard does not need the workspace.
+function armGuard(socket,idleMs,workers){
+ const owner=lstatSync(socket,{bigint:true});
+ const file=fileURLToPath(new URL('./idle-guard.py',import.meta.url));
+ const guard=spawn('/usr/bin/python3',['-I','-B','-S',file,String(process.pid),String(idleMs),
+   socket,String(owner.dev),String(owner.ino)],{cwd:'/',env:{PATH:'/usr/bin:/bin'},stdio:['pipe','ignore','inherit']});
+ guard.unref();
+ guard.stdin.unref();
+ guard.stdin.on('error',()=>{}); // EPIPE during exit
+ guard.on('error',e=>console.error('IDLE_GUARD_UNAVAILABLE',e.code));
+ guard.on('exit',(code,signal)=>{if(code||signal)console.error('IDLE_GUARD_EXITED',code,signal);});
+ const send=line=>{if(guard.stdin.writable)guard.stdin.write(line+'\n');};
+ const track=child=>{
+  if(!child.pid)return;
+  send('+'+child.pid);
+  child.once('exit',()=>send('-'+child.pid));
+ };
+ for(const worker of workers||[])track(worker);
+ return {track,touch:()=>send('use'),pid:()=>guard.exitCode===null&&!guard.signalCode?guard.pid:null};
 }
 
 // Detached hosts outlive individual MCP clients. Keep the grace period tied to
@@ -15,16 +40,29 @@ export function manageHost({server,socket,busy,workers,onStop}){
  const configured=Number(process.env.RECRUITING_CORE_IDLE_MS);
  const idleMs=Number.isFinite(configured)&&configured>0?configured:30*60*1000;
  const workspace=process.env.RECRUITING_WORKSPACE_ROOT;
+ const guard=armGuard(socket,idleMs,workers);
  let last=performance.now(),requests=0,stopping=false,checking=false;
+ const active=new Set();
+ const touch=()=>{last=performance.now();guard.touch();};
  server.prependListener('request',(_req,res)=>{
   requests++;
-  res.once('close',()=>{requests--;last=performance.now();});
+  res.once('close',()=>{
+   requests--;
+   if(active.delete(res))touch();
+  });
  });
+ function used(res){
+  if(!res.destroyed)active.add(res);
+  touch();
+ }
+ // Only an actual pending operation can renew the guard during a long call.
+ const renewal=setInterval(()=>{if(active.size)guard.touch();},Math.min(30000,Math.max(50,idleMs/3))).unref();
 
  function shutdown(res,body){
   if(stopping)return;
   stopping=true;
   clearInterval(watch);
+  clearInterval(renewal);
   onStop?.();
   setTimeout(()=>{
    for(const child of workers||[])child.kill('SIGKILL');
@@ -69,5 +107,5 @@ export function manageHost({server,socket,busy,workers,onStop}){
   }finally{checking=false;}
  },Math.min(1000,Math.max(50,idleMs/4))).unref();
  for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>shutdown());
- return shutdown;
+ return {shutdown,used,track:guard.track,info:()=>({idleGuardPid:guard.pid(),idleTimeoutMs:idleMs})};
 }

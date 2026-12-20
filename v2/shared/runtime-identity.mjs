@@ -5,7 +5,7 @@ import {runtimeAgent} from './agent-registry.mjs';
 // cannot make an old resident worker advertise the new code as already loaded.
 export async function genericSourceManifest(){
  const files=['package.json','package-lock.json'];
- for(const dir of ['shared','login','application','catalog','host'])for(const name of await readdir(new URL('../'+dir+'/',import.meta.url)))if(/\.(?:mjs|json)$/.test(name))files.push(dir+'/'+name);
+ for(const dir of ['shared','login','application','catalog','host'])for(const name of await readdir(new URL('../'+dir+'/',import.meta.url)))if(/\.(?:mjs|json|py)$/.test(name))files.push(dir+'/'+name);
  const ordered=files.sort(),contents=await Promise.all(ordered.map(file=>readFile(new URL('../'+file,import.meta.url))));
  const digest=createHash('sha256');for(const [index,file]of ordered.entries())digest.update(file).update('\0').update(contents[index]);
  return {sourceFingerprint:digest.digest('hex'),fingerprintFileCount:files.length,fingerprintScope:'generic_code_dependencies_and_catalog'};

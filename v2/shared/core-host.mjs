@@ -6,10 +6,10 @@ const [socket,mode]=process.argv.slice(2);if(!socket||!path.isAbsolute(socket)||
 await mkdir(path.dirname(socket),{recursive:true,mode:0o700});
 const managerFingerprint=createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex');
 let worker,metadata,active=0,paused=false,reloading=false,reloadRequested=false,lastError=null,sequence=0;const pending=new Map();
-const workers=new Set();let stopping=false;
+const workers=new Set();let stopping=false,lifetime;
 async function startWorker(){
  const child=fork(fileURLToPath(new URL('./core-worker.mjs',import.meta.url)),[mode],{env:process.env,stdio:['ignore','ignore',process.stderr,'ipc']});
- workers.add(child);child.once('exit',()=>workers.delete(child));
+ workers.add(child);lifetime?.track(child);child.once('exit',()=>workers.delete(child));
  const ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{child.kill();reject(Error('CORE_START_TIMEOUT'));},30000);child.once('error',reject);child.once('exit',()=>{clearTimeout(timer);reject(Error('CORE_START_FAILED'));});child.on('message',m=>{if(m.ready){clearTimeout(timer);resolve(m);}});});
  child.on('message',m=>{if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);p.resolve(m.result);}}});
  child.on('exit',()=>{for(const[id,p]of pending)if(p.child===child){pending.delete(id);p.reject(Error('CORE_WORKER_EXITED'));}});
@@ -22,7 +22,7 @@ async function replaceWorker(){
  finally{reloading=false;}
 }
 await replaceWorker();if(!worker)throw Error(lastError);
-const status=()=>({protocolVersion:3,managerFingerprint,sourceFingerprint:metadata.info.sourceFingerprint,mode,hostPid:process.pid,workerPid:worker.pid,version:metadata.info.version,browserHost:metadata.info.browserHost||null,active,paused,reloading,reloadRequested,lastError});
+const status=()=>({...lifetime.info(),protocolVersion:3,managerFingerprint,sourceFingerprint:metadata.info.sourceFingerprint,mode,hostPid:process.pid,workerPid:worker.pid,version:metadata.info.version,browserHost:metadata.info.browserHost||null,active,paused,reloading,reloadRequested,lastError});
 const server=http.createServer(async(req,res)=>{
  res.setHeader('content-type','application/json');
  try{
@@ -32,8 +32,9 @@ const server=http.createServer(async(req,res)=>{
   if(req.url==='/control'){
    if(body.action==='stop'){
     if(active||reloading)throw Error('CORE_BUSY');paused=true;
-    shutdown(res,{...status(),stopping:true});return;
+    lifetime.shutdown(res,{...status(),stopping:true});return;
    }
+   if(['pause','resume','reload'].includes(body.action))lifetime.used(res);
    if(body.action==='pause')paused=true;
    else if(body.action==='resume'){if(reloading||reloadRequested)throw Error('CORE_UPDATE_PENDING');paused=false;}
    else if(body.action==='reload'){paused=true;reloadRequested=true;if(!active)await replaceWorker();}
@@ -45,6 +46,7 @@ const server=http.createServer(async(req,res)=>{
    if(paused||reloading||reloadRequested)throw Error('CORE_PAUSED');
    if(!body.expected?.sourceFingerprint)throw Error('RUNTIME_FINGERPRINT_REQUIRED');
    if(body.expected.sourceFingerprint!==metadata.info.sourceFingerprint||body.expected.version!==metadata.info.version)throw Error('RUNTIME_VERSION_MISMATCH');
+   lifetime.used(res);
    active++;const id=String(++sequence);
    try{result=await new Promise((resolve,reject)=>{pending.set(id,{resolve,reject,child:worker});worker.send({id,operation:body.operation,args:body.args,capabilities:body.capabilities,expected:body.expected});});}
    finally{active--;if(!active&&reloadRequested)void replaceWorker();}
@@ -53,5 +55,5 @@ const server=http.createServer(async(req,res)=>{
  }catch(error){res.statusCode=400;res.end(JSON.stringify({isError:true,error:error.message}));}
 });
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socket,resolve);});
-const shutdown=manageHost({server,socket,workers,busy:()=>active>0||reloading,onStop:()=>{paused=true;stopping=true;}});
+lifetime=manageHost({server,socket,workers,busy:()=>active>0||reloading,onStop:()=>{paused=true;stopping=true;}});
 await chmod(socket,0o600);
