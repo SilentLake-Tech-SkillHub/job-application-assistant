@@ -186,7 +186,13 @@ export function assertStoredExecutionContract(profile,companyId,template){
  }
  return true;
 }
-export function resolveProfile(profile, template, decisions={}, companyId, materialContext) {
+function registeredFileReference(value,files,workspace){
+ if(typeof value!=='string'||!workspace||Object.hasOwn(files,value)||!value.includes('/'))return value;
+ const expected=path.resolve(workspace,value);
+ const matches=Object.entries(files).filter(([,asset])=>asset.paths?.length===1&&path.isAbsolute(asset.paths[0])&&path.resolve(asset.paths[0])===expected);
+ return matches.length===1?matches[0][0]:value;
+}
+export function resolveProfile(profile, template, decisions={}, companyId, materialContext,{workspace}={}) {
   validateProfile(profile);
   assertChoiceGoalSources(template,profile);
   assertDefinitionMapped(profile,companyId,template);
@@ -202,7 +208,7 @@ export function resolveProfile(profile, template, decisions={}, companyId, mater
     if(f?.status==='not_applicable'&&f.omission&&profile.sources[f.omission.evidence])return undefined;
     if(!f||f.status!=='known'){missing.push(key);return undefined;}
     sources[key]={sourceIds:f.sourceIds,precision:f.precision||null,...(date?{derivedFrom:date.derivedFrom,dateNormalization:f.dateNormalization||null}: {})};
-    return f.value;
+    return field?.kind==='file'?registeredFileReference(f.value,profile.files||{},workspace):f.value;
   };
   for(const field of template.pages.flatMap(p=>p.fields)){
     const major=majorFacts(profile,field.source),policy=profile.policies?.majorDropdownResolution||profile.policy?.majorDropdownResolution;

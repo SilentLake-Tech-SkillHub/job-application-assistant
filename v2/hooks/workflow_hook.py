@@ -18,11 +18,7 @@ LOCK = Path(os.environ['RECRUITING_WORKFLOW_LOCK'])
 STATE = Path(os.environ['RECRUITING_WORKFLOW_STATE'])
 SCOPE = Path(os.environ['RECRUITING_WORKFLOW_SCOPE'])
 INJECT = {'UserPromptSubmit', 'SessionStart', 'SubagentStart'}
-LEGACY_CONTINUATION_TOOLS = {'workflow_next', 'form_route', 'workflow_advance', 'role_prepare', 'prepare_plan', 'batch_prepare', 'role_verify', 'verify_current', 'capture_rea_structure', 'capture_controls', 'form_mapping_candidates', 'capture_choice_options', 'form_build_template', 'template_register', 'probe_conditions', 'template_finalize', 'profile_map_questions', 'material_import_prepare', 'material_import_run', 'roles_prepare_batch', 'roles_patch_text', 'workflow_handoff'}
-
 LIFECYCLE = json.loads((Path(__file__).resolve().parents[1] / 'catalog/workflow-tools.json').read_text(encoding='utf-8'))
-CONTINUATION_TOOLS = set(LIFECYCLE['stages']) | LEGACY_CONTINUATION_TOOLS
-
 def _load_tool_arguments():
     # The one shared definition of text-only host tools and file argument names (hooks/tool-arguments.json).
     # Missing or unreadable: no tool counts as text-only, so everything is checked as a file operation.
@@ -154,90 +150,6 @@ def write_atomic(file, value):
     os.replace(tmp, file)
 
 
-def continuation_result(value):
-    if isinstance(value, str):
-        try:
-            value = json.loads(value.removeprefix('Error: '))
-        except ValueError:
-            return None
-    if not isinstance(value, dict):
-        return None
-    for wrapper in ('result', 'data', 'structuredContent', 'output'):
-        if isinstance(value.get(wrapper), (dict, str)):
-            found = continuation_result(value[wrapper])
-            if found:
-                return found
-    if isinstance(value.get('content'), list):
-        for block in value['content']:
-            if block.get('type') == 'text':
-                found = continuation_result(block.get('text'))
-                if found:
-                    return found
-    candidates = [value.get('continuation')]
-    candidates += [r.get('continuation') for r in value.get('results', []) if isinstance(r, dict)]
-    continuations = [c for c in candidates if isinstance(c, dict)]
-    return next((c for c in continuations if c.get('owner') == 'agent'), continuations[0] if continuations else None)
-
-
-def workflow_metadata(value):
-    if isinstance(value, str):
-        try: value = json.loads(value.removeprefix('Error: '))
-        except ValueError: return None
-    if not isinstance(value, dict): return None
-    if isinstance(value.get('workflowContract'), dict): return value['workflowContract']
-    for name in ('result', 'data', 'structuredContent', 'output'):
-        found = workflow_metadata(value.get(name))
-        if found: return found
-    for block in value.get('content', []):
-        if isinstance(block, dict) and block.get('type') == 'text':
-            found = workflow_metadata(block.get('text'))
-            if found: return found
-    return None
-
-
-def handle_continuation(event):
-    session, turn = event.get('session_id'), event.get('turn_id')
-    if not session or not turn:
-        return {}
-    file = STATE / ('continuation-' + key(session, turn) + '.json')
-    try:
-        old = json.loads(file.read_text(encoding='utf-8'))
-    except (FileNotFoundError, ValueError):
-        old = {}
-    if event['hook_event_name'] == 'PostToolUse':
-        tool = event.get('tool_name', '')
-        value = event.get('tool_response', event.get('tool_result', event.get('output')))
-        declared = workflow_metadata(value)
-        if tool.split('__')[-1] not in CONTINUATION_TOOLS and not (declared and declared.get('tracked') is True and recruiting_tool(tool)):
-            return {}
-        result = continuation_result(value)
-        if not result:
-            return {}
-        # Store only fixed routing metadata, never form values or website text.
-        route = {k: result.get(k) for k in ['state', 'owner', 'requiresUser', 'shouldContinue', 'nextTools', 'reason', 'handoffVerified']}
-        fingerprint = hashlib.sha256(json.dumps(route, sort_keys=True).encode()).hexdigest()
-        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_atomic(file, {**route, 'fingerprint': fingerprint,
-                            'reminded': False, 'stopAttempts': 0,
-                            'receiptRevision': old.get('receiptRevision', 0) + 1,
-                            'lastTool': tool.split('__')[-1]})
-        return {}
-    if old.get('owner') == 'agent' and old.get('shouldContinue'):
-        attempts = old.get('stopAttempts', 0) + 1
-        if attempts >= 2:
-            # Two Stop attempts without any new tracked tool result are an
-            # observed host/agent stall, not a missing user answer or success.
-            write_atomic(file, {**old, 'state': 'technical_block', 'owner': 'supervisor',
-                               'requiresUser': False, 'shouldContinue': False,
-                               'handoffVerified': True, 'reason': 'AGENT_NO_PROGRESS_LOOP',
-                               'complete': False, 'stopAttempts': attempts,
-                               'pendingNextTools': old.get('nextTools', []), 'nextTools': []})
-            return {'systemMessage': '检测到连续两次结束尝试之间没有新的MCP结果，已登记 AGENT_NO_PROGRESS_LOOP，complete=false，交监督者修复；停止重复生成等待说明，不把责任转给用户。'}
-        write_atomic(file, {**old, 'reminded': True, 'stopAttempts': attempts})
-        return {'decision': 'block', 'reason': '当前 MCP 仍有 Agent 待处理的建库、映射或修复步骤，不能结束或报告完成。请执行已返回的 nextTools；没有证据/输入变化不得盲重试。真实技术阻塞请用 workflow_handoff 提供MCP错误或驱动缺口证据交给监督者，complete仍为false；只有已核实的用户等待、完整核验审阅或技术交接才允许停下，不能要求用户重复回复“继续”。'}
-    return {}
-
-
 def handle(event):
     started = time.perf_counter()
     cwd = Path(event.get('cwd') or ROOT).resolve()
@@ -250,10 +162,6 @@ def handle(event):
     session, turn = event.get('session_id'), event.get('turn_id')
     receipt = STATE / (key(session, turn) + '.json') if session and turn else None
 
-    if name == 'Stop':
-        return handle_continuation(event)
-    if name == 'PostToolUse':
-        return handle_continuation(event) if recruiting_tool(tool) else {}
     if name not in INJECT | {'PreToolUse'}:
         return {}
 
@@ -284,13 +192,6 @@ def handle(event):
     if sha != lock['sha256']:
         raise ValueError('WORKFLOW_INSTRUCTION_HASH_CHANGED')
 
-    if stage:
-        # Invalid SDK arguments may bypass the component. Track this attempt
-        # for Stop without using the continuation record to authorize calls.
-        pending = {'state': 'tool_pending', 'owner': 'agent', 'requiresUser': False,
-                   'shouldContinue': True, 'nextTools': [operation], 'reason': 'STAGE_RESULT_REQUIRED'}
-        handle_continuation({**event, 'hook_event_name': 'PostToolUse',
-                             'tool_response': {'continuation': pending}})
     current = {'session_id': session, 'turn_id': turn, 'sha256': sha, 'route_sha256': route_sha}
     if receipt and name not in INJECT:
         try:

@@ -2,10 +2,12 @@
 name: job-application-assistant-v2
 description: Coordinate company-configured login and application MCP tools, stage checks and user review for confirmed recruiting roles. Use the single maintained V2 runtime for preparation and testing.
 metadata:
-  version: "2.0.0-alpha.63.2"
+  version: "2.0.0-alpha.63.3"
 ---
 
 # 岗位代投助手 V2
+
+每轮显式加载 Skill，按本轮指定范围推进。只有整批授权时在同一批次继续其他公司。局部任务、闭环、查询和登记完成即结束。达到名额上限后转反向评审，跳过同范围备选。
 
 本组件是工作区唯一的投递运行源码：登录 MCP、申请 MCP、固定 CLI 和 Hook 入口都指向这里；个人资料和运行状态放在组件外。投递只处理用户确认过的岗位范围，沿用当前材料、已有授权和同批次已做的决定，只问确实缺的事实。
 
@@ -16,7 +18,7 @@ metadata:
 在对话中开始调用本组件时，先确认本宿主已为本项目装好组件 Hook 和工作区 Hook；没有就按自身宿主的方式装上，具体做法由 Agent 自己解决。
 
 - 范围：Hook 对本项目生效，跨项目不生效。宿主能写项目级配置的写项目级；只能写用户级配置的，Hook 脚本按会话工作目录判断，不在本项目就直接放行。
-- 组件 Hook：`hooks/workflow_hook.py`，事件 SessionStart、UserPromptSubmit、SubagentStart（注入调用顺序）和 PreToolUse、PostToolUse、Stop（阶段调用登记与接续检查）；所需环境变量见 [conversation hooks](docs/conversation-hooks.md)，可参照 Codex 的封装 `.codex/hooks/recruiting_workflow.py`。
+- 组件 Hook：`hooks/workflow_hook.py`，事件 SessionStart、UserPromptSubmit、SubagentStart（注入调用顺序）和 PreToolUse（阶段提示与执行边界）；所需环境变量见 [conversation hooks](docs/conversation-hooks.md)，可参照 Codex 的封装 `.codex/hooks/recruiting_workflow.py`。
 - 工作区 Hook（数据保护、投递状态、需求入口、生产验收台账）：照本项目现有的 `.claude/settings.json`、`.codex/hooks.json`、`.agents/hooks.json` 装同一组。
 - 修改 Hook 配置按工作区 `AGENTS.md`「组件软锁」执行。
 

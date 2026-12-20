@@ -111,7 +111,7 @@ async function resolveInputs(profile,storedTemplate,decisions,companyId,task={})
  assertSelectedProjects(profile,template);
  const rawMaterialContext=await confirmedMaterialContext({handoffDir:directory.handoffDir,companyId,roleId:task.roleId,pageUrl:task.pageUrl||template.evidence.sourceUrl,catalog:catalog.companies});
  const materialContext=withMaterialDispositions(profile,rawMaterialContext);
- const resolved=resolveProfile(profile,template,decisions,companyId,materialContext),pageUrl=task.pageUrl||template.evidence.sourceUrl,company=companyContext(catalog.companies.find(c=>c.id===companyId),{pageUrl});
+ const resolved=resolveProfile(profile,template,decisions,companyId,materialContext,{workspace:runtimePaths.workspace}),pageUrl=task.pageUrl||template.evidence.sourceUrl,company=companyContext(catalog.companies.find(c=>c.id===companyId),{pageUrl});
  const privacyFillContext=authorizedPrivacyContext(profile,template,{materialContext,companyId,roleId:materialContext.roleId,pageUrl,officialOrigin:company?.origin});
  const complete={...resolved,taskId:task.taskId||task.roleQueueArgs?.taskId||stableTaskId(materialContext.batchId,materialContext.roleId),confirmedRole:{title:rawMaterialContext.roleTitle,officialId:task.confirmedOfficialId||rawMaterialContext.officialId},recordPlan,privacyFillContext,agreementPolicy:{businessAuthorization:businessAuthorizationSwitch(profile)},profileFillContext:authorizedProfileContext(profile,template,{materialContext,companyId,roleId:materialContext.roleId,pageUrl,officialOrigin:company?.origin})};
  return complete;

@@ -88,15 +88,45 @@ export class RoleQueue{
  // 所有任务记录里已绑定的标签（pageId → taskId），用于“这张标签是不是别的任务的”。
  async boundPages(){const out=new Map();for(const s of await this.entries())if(!isQueue(s)&&typeof s.pageId==='string'&&s.taskId)out.set(s.pageId,s.taskId);return out;}
  // 交接任务的链接、标题、材料：核对该公司宽表仍是导入时确认的那一版后现读；别家变了不影响这一家。
+ async exhaustedScope(q,task,doc,outcomes){
+  for(const rule of doc['投递名额']||[]){
+   const ids=rule['岗位编码'],limit=rule['投递上限'];
+   if(!Array.isArray(ids)||!ids.includes(task.roleId)||!Number.isInteger(limit)||limit<0)continue;
+   const charged=new Set(rule['已占用']);
+   for(const id of ids){
+    const receipt=outcomes[id];
+    if(receipt?.event==='submission_confirmed'&&(!receipt.companyCode||receipt.companyCode===task.companyCode))
+     charged.add(id);
+   }
+   // role_submit persists the verified receipt before application_closeout.
+   // A pending click or an unverified receipt is never counted as success.
+   for(const peer of q.tasks){
+    if(peer.companyCode!==task.companyCode||!ids.includes(peer.roleId)||charged.has(peer.roleId))continue;
+    let state;try{state=await this.read(peer.taskId);}catch(error){if(error.code!=='ENOENT')throw error;}
+    if(state?.submissionAttempt?.status==='official_receipt_confirmed')charged.add(peer.roleId);
+   }
+   if(charged.size>=limit)return {scope:rule['范围'],limit,used:charged.size};
+  }
+  return null;
+ }
  async hydrate(q,task,{showProtected=false,outcomes}={}){
   const doc=await assertHandoffUnchanged(q.source,task.companyCode,{allowCompleted:true});
   const r=(doc['岗位']||[]).find(x=>x['岗位编码']===task.roleId);
   if(!r||r['站点编码']!==task.siteId)throw Error('ROLE_INPUT_CHANGED');
   const handoffDir=path.dirname(path.dirname(q.source.files[task.companyCode].file));
-  const v=roleView(r,0,outcomes??await readRoleOutcomes(handoffDir));
+  outcomes??=await readRoleOutcomes(handoffDir);
+  const v=roleView(r,0,outcomes);
   const reason=protectedReason(v);
   const current={...task,title:v.title,url:v.url,applyUrl:v.applyUrl||null,officialId:v.officialId,materials:v.materials};
   if(reason&&showProtected)return {...current,protectedReason:reason};
+  if(!reason){
+   const quota=await this.exhaustedScope(q,task,doc,outcomes);
+   if(quota){
+    const details={...quota,roleId:task.roleId,nextStep:'反向评审回写，名额用尽'};
+    if(showProtected)return {...current,protectedReason:'quota_exhausted',quota:details};
+    throw Object.assign(Error('QUOTA_EXHAUSTED'),{details});
+   }
+  }
   if(reason||v.applicationStatus!=='岗位待投递'||doc['批次']['状态']==='已回写')throw Error('ROLE_INPUT_CHANGED');
   return current;
  }

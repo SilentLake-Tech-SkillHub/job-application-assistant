@@ -66,8 +66,8 @@ for(const c of handoff?.input.companies||[]){
     const placement=placementFindings(template,rules,{...parents,...(template.evidence?.recordParents||{})});if(placement.length)rr.reasons.push('栏目放置不符合你的规则：'+placement.map(p=>`${p.section}#${p.index} 放了 ${p.family}`).join('；'));
     // 真编译一次本岗的计划（不开浏览器、不写文件）：能不能开工以这个为准。
     if(route.route==='reuse')try{
-     const recordPlan=recordPlanOf(profile),materialContext=withMaterialDispositions(profile,{batchId:handoff.input.batchId,contentSha256:'readiness',companyId:entry.id,roleId:r.roleId,officialId:r.officialId,roleUrl:r.url,materials:r.materials});
-     const resolved=resolveProfile(profile,withProfileRecords(template,recordPlan),{},entry.id,materialContext);
+     const recordPlan=recordPlanOf(profile),materialContext=withMaterialDispositions(profile,{batchId:handoff.input.batchId,contentSha256:handoff.source.files[c.companyId].contentSha256,companyId:entry.id,roleId:r.roleId,officialId:r.officialId,roleUrl:r.url,materials:r.materials});
+     const resolved=resolveProfile(profile,withProfileRecords(template,recordPlan),{},entry.id,materialContext,{workspace:W});
      const plan=await compileExecutionPlan(await routeTemplate(),{...resolved,recordPlan,companyId:entry.id,roleId:r.roleId,pageUrl,templateHash:hash(template),confirmedRole:{title:r.title,officialId:r.officialId}});
      if(plan.constructionBlockers.length)rr.reasons.push('计划有阻塞项：'+plan.constructionBlockers.join('、'));
      if(plan.counts.needs_user)row.notes.push(`${r.title}：${plan.counts.needs_user} 个字段主档没有答案，开工时要问你`);

@@ -174,3 +174,22 @@ test('confirming the redirected role link mid-run keeps the same tab and progres
  await queues.refreshMaterials({...after,authorizationRef:'用户：换成另一条链接'});
  const rebound=await queues.read(task.taskId);assert.deepEqual([rebound.status,rebound.pageId,rebound.fillRunId,rebound.siteRoleId,rebound.carriedFrom.hadFill],['rebind_required','chrome:tab',undefined,undefined,true]);
 },onlyA()));
+
+test('quota includes current confirmed receipt before writeback, with no duplicate charge',()=>fixture(async({dir,doc,save,queues})=>{
+ const q=await queues.import({}),[a,b]=q.tasks;
+ doc['投递名额']=[{范围:'计划',投递上限:1,岗位编码:[a.roleId,b.roleId],已占用:[]}];
+ await save(confirm(doc));
+ await queues.put(a.taskId,{status:'ready_for_user_review',submissionAttempt:{status:'official_receipt_confirmed'}});
+ const target=()=>queues.task({...q,taskId:b.taskId});
+ await assert.rejects(target,/QUOTA_EXHAUSTED/);
+ const file=path.join(dir,'投递回传.json');
+ await writeFile(file,JSON.stringify({roles:{[a.roleId]:{event:'submission_confirmed',batchId:'synthetic',companyCode:'C00001'}}}));
+ await queues.put(a.taskId,{status:'ready_for_user_review'});
+ assert.equal((await queues.hydratedTasks(q.queueId)).get(b.taskId).protectedReason,'quota_exhausted');
+ doc['投递名额'][0]['已占用']=[a.roleId];doc['投递名额'][0]['投递上限']=2;
+ await save(confirm(doc));
+ assert.equal((await target()).t.roleId,b.roleId);
+ doc['投递名额'][0]['投递上限']=1;doc['投递名额'][0]['岗位编码']=[a.roleId];
+ await save(confirm(doc));
+ assert.equal((await target()).t.roleId,b.roleId);
+}));
